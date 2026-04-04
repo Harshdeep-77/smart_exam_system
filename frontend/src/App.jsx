@@ -1,356 +1,461 @@
-import React, { useEffect, useRef, useState, useCallback } from 'react';
-import { Camera, AlertTriangle, CheckCircle, Shield, LoaderCircle, BookOpen, Clock, Fingerprint, ChevronRight } from 'lucide-react';
-import axios from 'axios';
-import './index.css';
+import React, { useEffect, useRef, useState, useCallback } from "react";
+import {
+  Camera, AlertTriangle, Shield, LoaderCircle, BookOpen, Clock,
+  ChevronRight, Lock, Mail, LogOut, LayoutDashboard, FileText,
+  BarChart3, Settings, HelpCircle, Users, Award, CheckCircle,
+} from "lucide-react";
+import axios from "axios";
+import "./index.css";
 
 const EXAMS = [
   {
-    id: 'math-101',
-    title: 'Mathematics',
-    description: 'Advanced Calculus and Linear Algebra final examination.',
-    duration: '120 mins',
+    id: "math-101",
+    title: "Mathematics",
+    description: "Advanced Calculus and Linear Algebra final examination.",
+    duration: "120 min",
     questions: 50,
-    icon: <BookOpen size={24} />
+    icon: <BookOpen size={22} />,
   },
   {
-    id: 'sci-202',
-    title: 'Science',
-    description: 'Modern Physics and Quantum Mechanics principles.',
-    duration: '90 mins',
+    id: "sci-202",
+    title: "Science",
+    description: "Modern Physics and Quantum Mechanics principles.",
+    duration: "90 min",
     questions: 40,
-    icon: <LoaderCircle size={24} />
+    icon: <Award size={22} />,
   },
   {
-    id: 'prog-303',
-    title: 'Programming',
-    description: 'Data Structures, Algorithms and System Design.',
-    duration: '180 mins',
+    id: "prog-303",
+    title: "Programming",
+    description: "Data Structures, Algorithms and System Design.",
+    duration: "180 min",
     questions: 60,
-    icon: <Shield size={24} />
-  }
+    icon: <FileText size={22} />,
+  },
 ];
 
-function App() {
-  // Navigation State
-  const [currentView, setCurrentView] = useState('dashboard'); // 'dashboard' | 'exam'
+export default function App() {
+  /* -------- State -------- */
+  const [view, setView] = useState("login");
+  const [tab, setTab] = useState("dashboard");
+  const [user, setUser] = useState(null);
   const [selectedExam, setSelectedExam] = useState(null);
 
-  // Camera & Backend State
+  // Login
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [loginErr, setLoginErr] = useState("");
+  const [loading, setLoading] = useState(false);
+
+  // Camera / proctoring
   const videoRef = useRef(null);
   const canvasRef = useRef(null);
   const [stream, setStream] = useState(null);
-  const [status, setStatus] = useState('idle'); // idle, scanning, alert
+  const [status, setStatus] = useState("idle");
   const [personCount, setPersonCount] = useState(0);
   const [isAlert, setIsAlert] = useState(false);
-  const [cameraError, setCameraError] = useState('');
-  
-  // Dummy Question State (for Exam View)
-  const [selectedOption, setSelectedOption] = useState(null);
+  const [camErr, setCamErr] = useState("");
+  const [answer, setAnswer] = useState(null);
+  const [violations, setViolations] = useState([]);
+  const [phoneCount, setPhoneCount] = useState(0);
+  const [bookCount, setBookCount] = useState(0);
 
-  // Setup Camera
+  /* -------- Camera helpers -------- */
   const startCamera = async () => {
     try {
-      const mediaStream = await navigator.mediaDevices.getUserMedia({ 
-        video: { width: 1280, height: 720 }, 
-        audio: false 
+      const ms = await navigator.mediaDevices.getUserMedia({
+        video: { width: 1280, height: 720 },
+        audio: false,
       });
-      setStream(mediaStream);
-      if (videoRef.current) {
-        videoRef.current.srcObject = mediaStream;
-      }
-      setCameraError('');
-      setStatus('scanning');
-    } catch (err) {
-      console.error("Camera access denied or unavailable:", err);
-      setCameraError('Please allow camera access to start the exam.');
-      setStatus('idle');
+      setStream(ms);
+      if (videoRef.current) videoRef.current.srcObject = ms;
+      setCamErr("");
+      setStatus("scanning");
+    } catch {
+      setCamErr("Camera access denied — please allow permission.");
+      setStatus("idle");
     }
   };
 
   const stopCamera = () => {
-    if (stream) {
-      stream.getTracks().forEach(track => track.stop());
-      setStream(null);
-      if (videoRef.current) {
-        videoRef.current.srcObject = null;
-      }
-      setStatus('idle');
-      setPersonCount(0);
-      setIsAlert(false);
-    }
+    if (!stream) return;
+    stream.getTracks().forEach((t) => t.stop());
+    setStream(null);
+    if (videoRef.current) videoRef.current.srcObject = null;
+    setStatus("idle");
+    setPersonCount(0);
+    setIsAlert(false);
   };
 
-  // Switch to Exam View and start camera
-  const handleStartExam = async () => {
+  /* -------- Auth -------- */
+  const doLogin = (e) => {
+    e.preventDefault();
+    setLoginErr("");
+    setLoading(true);
+    setTimeout(() => {
+      if (email === "admin@example.com" && password === "password123") {
+        setUser({ name: "Admin User", email, role: "Candidate" });
+        setView("dashboard");
+      } else {
+        setLoginErr("Invalid credentials — try admin@example.com / password123");
+      }
+      setLoading(false);
+    }, 800);
+  };
+
+  const doLogout = () => {
+    stopCamera();
+    setUser(null);
+    setView("login");
+  };
+
+  /* -------- Exam actions -------- */
+  const startExam = async () => {
     if (!selectedExam) return;
-    setCurrentView('exam');
+    setView("exam");
     await startCamera();
   };
 
-  const handleEndExam = () => {
+  const endExam = () => {
     stopCamera();
-    setCurrentView('dashboard');
+    setView("dashboard");
     setSelectedExam(null);
-    setSelectedOption(null);
+    setAnswer(null);
   };
 
-  // Capture frame and send to backend
-  const captureAndSend = useCallback(async () => {
+  /* -------- Proctoring loop -------- */
+  const capture = useCallback(async () => {
     if (!videoRef.current || !canvasRef.current || !stream) return;
-
-    const video = videoRef.current;
-    const canvas = canvasRef.current;
-    const ctx = canvas.getContext('2d');
-
-    // Set canvas dimensions to match video
-    canvas.width = video.videoWidth;
-    canvas.height = video.videoHeight;
-
-    // Draw video frame to canvas
-    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-
-    // Convert canvas to blob
-    canvas.toBlob(async (blob) => {
-      if (!blob) return;
-
-      const formData = new FormData();
-      formData.append('file', blob, 'frame.jpg');
-
-      try {
-        // Post to FastAPI backend running locally
-        const response = await axios.post('http://127.0.0.1:8000/detect', formData, {
-          headers: { 'Content-Type': 'multipart/form-data' }
-        });
-
-        const { success, person_count, alert } = response.data;
-        
-        if (success) {
-          setPersonCount(person_count);
-          setIsAlert(alert || person_count === 0);
-          setStatus(alert || person_count === 0 ? 'alert' : 'scanning');
-        }
-      } catch (error) {
-        console.error("Error communicating with backend:", error);
-      }
-    }, 'image/jpeg', 0.6);
+    const v = videoRef.current;
+    const c = canvasRef.current;
+    const ctx = c.getContext("2d");
+    c.width = v.videoWidth;
+    c.height = v.videoHeight;
+    ctx.drawImage(v, 0, 0, c.width, c.height);
+    c.toBlob(
+      async (blob) => {
+        if (!blob) return;
+        const fd = new FormData();
+        fd.append("file", blob, "frame.jpg");
+        try {
+          const { data } = await axios.post("http://127.0.0.1:8000/detect", fd, {
+            headers: { "Content-Type": "multipart/form-data" },
+          });
+          if (data.success) {
+            setPersonCount(data.person_count);
+            setPhoneCount(data.phone_count || 0);
+            setBookCount(data.book_count || 0);
+            setViolations(data.violations || []);
+            const bad = data.alert || data.person_count === 0;
+            setIsAlert(bad);
+            setStatus(bad ? "alert" : "scanning");
+          }
+        } catch {}
+      },
+      "image/jpeg",
+      0.6,
+    );
   }, [stream]);
 
-  // Set interval for capture only during active exam
   useEffect(() => {
-    let intervalId;
-    if (currentView === 'exam' && stream && status !== 'idle') {
-      captureAndSend(); // First capture immediately
-      intervalId = setInterval(captureAndSend, 2000);
-    }
+    if (view !== "exam" || !stream || status === "idle") return;
+    capture();
+    const id = setInterval(capture, 2000);
+    return () => clearInterval(id);
+  }, [stream, status, view, capture]);
 
-    return () => {
-      if (intervalId) clearInterval(intervalId);
-    };
-  }, [stream, status, currentView, captureAndSend]);
-
-  // Handle re-attaching stream to videoRef if component re-renders
   useEffect(() => {
-    if (currentView === 'exam' && videoRef.current && stream) {
-        if (videoRef.current.srcObject !== stream) {
-            videoRef.current.srcObject = stream;
-        }
+    if (view === "exam" && videoRef.current && stream && videoRef.current.srcObject !== stream) {
+      videoRef.current.srcObject = stream;
     }
-  }, [currentView, stream]);
+  }, [view, stream]);
 
-  // --- RENDERING VIEWS ---
+  /* ================================================================
+     RENDER — LOGIN
+     ================================================================ */
+  if (view === "login") {
+    return (
+      <div className="login-page">
+        <div className="login-card">
+          <div className="login-logo"><Shield size={26} /></div>
+          <h1>Welcome to ProctorAI</h1>
+          <p className="subtitle">Sign in to your examination portal</p>
 
-  const renderDashboard = () => (
-    <div className="dashboard-container">
-      <div className="dashboard-header">
-        <h1>Select Subject</h1>
-        <p>Choose your scheduled examination below to begin the secure session.</p>
-      </div>
-
-      <div className="exam-grid">
-        {EXAMS.map((exam) => {
-          const isSelected = selectedExam?.id === exam.id;
-          return (
-            <div 
-              key={exam.id} 
-              className={`exam-card ${isSelected ? 'selected' : ''}`}
-              onClick={() => setSelectedExam(exam)}
-            >
-              <div className="icon-header">
-                {exam.icon}
-              </div>
-              <h3>{exam.title} Exam</h3>
-              <p>{exam.description}</p>
-              
-              <div className="exam-meta">
-                <div className="meta-item">
-                  <Clock size={14} />
-                  <span>{exam.duration}</span>
-                </div>
-                <div className="meta-item">
-                  <BookOpen size={14} />
-                  <span>{exam.questions} Questions</span>
-                </div>
+          <form className="login-form" onSubmit={doLogin}>
+            <div className="field">
+              <label>Email</label>
+              <div className="field-input">
+                <input
+                  type="email"
+                  placeholder="admin@example.com"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  required
+                />
+                <Mail size={18} />
               </div>
             </div>
-          );
-        })}
-      </div>
 
-      {selectedExam && (
-        <div className="action-bar">
-          <button className="btn btn-primary" onClick={handleStartExam} style={{ padding: '1rem 2rem', fontSize: '1.1rem' }}>
-            <Fingerprint size={20} />
-            Start Secure Exam
-            <ChevronRight size={20} />
-          </button>
+            <div className="field">
+              <label>Password</label>
+              <div className="field-input">
+                <input
+                  type="password"
+                  placeholder="••••••••"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  required
+                />
+                <Lock size={18} />
+              </div>
+            </div>
+
+            {loginErr && (
+              <div className="error-box">
+                <AlertTriangle size={16} />
+                {loginErr}
+              </div>
+            )}
+
+            <button type="submit" className="btn-blue" disabled={loading}>
+              {loading ? <LoaderCircle className="spinner" size={20} /> : <>Sign In <ChevronRight size={18} /></>}
+            </button>
+          </form>
         </div>
-      )}
-    </div>
-  );
+      </div>
+    );
+  }
 
-  const renderExamLayout = () => {
-    const examData = selectedExam || EXAMS[0]; // fallback
-    
+  /* ================================================================
+     RENDER — EXAM SESSION
+     ================================================================ */
+  if (view === "exam") {
+    const ex = selectedExam || EXAMS[0];
     return (
-      <main className="main-container" style={{ padding: '2rem 1rem' }}>
-        {/* Hidden Canvas for extracting frames */}
-        <canvas ref={canvasRef} style={{ display: 'none' }} />
+      <div className="exam-session">
+        <header className="exam-topbar">
+          <div className="brand"><Shield size={20} /> Secure Exam Session</div>
+          <div style={{ display: "flex", alignItems: "center", gap: "1rem" }}>
+            <span className="live-badge">Live Proctoring</span>
+            <button className="btn-outline" onClick={endExam}>End Session</button>
+          </div>
+        </header>
+
+        <canvas ref={canvasRef} style={{ display: "none" }} />
 
         {!stream ? (
-           <div className="video-wrapper">
-             <div style={{ color: 'var(--text-secondary)', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '1rem' }}>
-                <Camera size={64} style={{ opacity: 0.2 }} />
-                <p>{cameraError || 'Initializing Secure Environment and Camera...'}</p>
-             </div>
-           </div>
+          <div style={{ display: "grid", placeItems: "center", height: "60vh" }}>
+            <div style={{ textAlign: "center", color: "var(--text-3)" }}>
+              <Camera size={48} style={{ opacity: .25, marginBottom: "1rem" }} />
+              <p>{camErr || "Initialising secure environment…"}</p>
+            </div>
+          </div>
         ) : (
-          <div className="exam-layout">
-            
-            {/* Left Column: Dummy Question Paper */}
-            <div className="question-paper-container">
-              <div className="question-card">
-                <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '2rem', borderBottom: '1px solid var(--border-panel)', paddingBottom: '1rem' }}>
-                    <span style={{ color: 'var(--accent-primary)', fontWeight: '600'}}>{examData.title}</span>
-                    <span style={{ color: 'var(--text-secondary)'}}>Time Remaining: 01:59:42</span>
-                </div>
-
-                <h2>Question 1 of {examData.questions}</h2>
-                <p>
-                  {examData.id === 'prog-303' 
-                    ? "Which of the following sorting algorithms has the best average-case time complexity, but its worst-case scenario occurs when the array is already sorted?"
-                    : `Please evaluate the primary principles introduced in the ${examData.title} core doctrine and select the most appropriate outcome.`
-                  }
-                </p>
-                <div className="options-list">
-                  {['Option A', 'Option B', 'Option C', 'Option D'].map((option, idx) => (
-                    <label key={idx} className="option-item">
-                      <input 
-                        type="radio" 
-                        name="answer" 
-                        checked={selectedOption === idx}
-                        onChange={() => setSelectedOption(idx)}
-                      />
-                      <span>{option}</span>
-                    </label>
-                  ))}
-                </div>
-                <div style={{ marginTop: '2rem', display: 'flex', justifyContent: 'flex-end' }}>
-                  <button className="btn btn-primary">Save & Next</button>
-                </div>
+          <div className="exam-body">
+            {/* Question */}
+            <div className="question-panel">
+              <div className="q-bar">
+                <span className="subject">{ex.title}</span>
+                <span className="timer"><Clock size={14} /> 01:59:42 remaining</span>
+              </div>
+              <h2>Question 1 of {ex.questions}</h2>
+              <p className="q-text">
+                {ex.id === "prog-303"
+                  ? "Which sorting algorithm has optimal average-case time complexity but degrades when the input is already sorted?"
+                  : `Evaluate the core principles of ${ex.title} and select the most accurate statement.`}
+              </p>
+              {["QuickSort — O(n log n) avg", "Merge Sort — O(n log n) worst", "Bubble Sort — O(n²)", "Heap Sort — O(n log n)"].map((o, i) => (
+                <label className="option" key={i}>
+                  <input type="radio" name="q" checked={answer === i} onChange={() => setAnswer(i)} />
+                  <span>{o}</span>
+                </label>
+              ))}
+              <div style={{ marginTop: "1.5rem", display: "flex", justifyContent: "flex-end" }}>
+                <button className="btn-blue" style={{ width: "auto", padding: ".75rem 2rem" }}>Save & Next</button>
               </div>
             </div>
 
-            {/* Right Column: Camera & Metrics */}
-            <div className="sidebar-container">
-              <div className="video-wrapper" style={{ boxShadow: '0 10px 30px rgba(0,0,0,0.3)', borderRadius: '16px' }}>
-                <video 
-                  ref={videoRef} 
-                  autoPlay 
-                  playsInline 
-                  muted 
-                />
-                <div className="video-overlay">
-                    <div className={`status-badge ${status === 'alert' ? 'violation' : 'scanning'}`}>
-                      {status === 'scanning' ? 'Live Monitoring' : 'Violation Detected'}
-                    </div>
+            {/* Proctor */}
+            <div className="proctor-panel">
+              <div className="cam-feed">
+                <video ref={videoRef} autoPlay playsInline muted />
+                <div className="cam-overlay">
+                  <span className={`cam-badge ${status === "alert" ? "alert" : ""}`}>
+                    {status === "scanning" ? "Monitoring" : "Violation"}
+                  </span>
                 </div>
               </div>
-
-              <div className="metrics-panel glass-panel" style={{ flexWrap: 'wrap', padding: '1rem', gap: '1rem' }}>
-                <div className="metric-card" style={{ padding: '0.75rem' }}>
-                  <div className="label">
-                    <CheckCircle size={14} /> Faces
-                  </div>
-                  <div className={`value ${isAlert ? 'warning' : 'normal'}`} style={{ fontSize: '1.5rem'}}>
-                    {personCount}
-                  </div>
+              <div className="metric-row">
+                <div className="metric-box">
+                  <div className="m-label">Faces</div>
+                  <div className={`m-value ${isAlert ? "warn" : "ok"}`}>{personCount}</div>
                 </div>
-                <div className="metric-card" style={{ padding: '0.75rem' }}>
-                  <div className="label">
-                    <Camera size={14} /> Feed
-                  </div>
-                  <div className="value">
-                    {status === 'scanning' ? (
-                      <span style={{ fontSize: '0.9rem', display: 'flex', alignItems: 'center', gap: '0.5rem', color: 'var(--text-secondary)' }}>
-                        <LoaderCircle className="spinner" size={16} />
-                        Syncing
-                      </span>
-                    ) : (
-                      <span style={{ fontSize: '0.9rem', color: 'var(--danger)' }}>Alert</span>
-                    )}
-                  </div>
+                <div className="metric-box">
+                  <div className="m-label">Phones</div>
+                  <div className={`m-value ${phoneCount > 0 ? "warn" : "ok"}`}>{phoneCount}</div>
+                </div>
+              </div>
+              <div className="metric-row">
+                <div className="metric-box">
+                  <div className="m-label">Books</div>
+                  <div className={`m-value ${bookCount > 0 ? "warn" : "ok"}`}>{bookCount}</div>
+                </div>
+                <div className="metric-box">
+                  <div className="m-label">Feed</div>
+                  <div className="status-dot">Active</div>
                 </div>
               </div>
             </div>
           </div>
         )}
 
-        {/* Modal Overlay Alert */}
+        {/* Violation modal */}
         {stream && isAlert && (
-          <div className="modal-overlay">
-            <div className="modal-content">
-              <div className="modal-icon-container">
-                <AlertTriangle className="icon" />
-              </div>
-              <h2>Security Violation Detected</h2>
-              <p>
-                {personCount === 0 
-                  ? "We cannot detect your face. Please look directly at the camera and ensure lighting is adequate."
-                  : `Multiple people (${personCount}) detected in the camera frame. Unauthorized persons must leave immediately.`
-                }
-              </p>
-              <p style={{ fontSize: '0.85rem', color: 'var(--danger)', marginTop: '0.5rem' }}>
-                Your exam session will be terminated if this persists.
-              </p>
-              <button className="btn btn-danger" style={{ marginTop: '1rem', width: '100%' }} onClick={() => setIsAlert(false)}>
-                I Understand
-              </button>
+          <div className="modal-bg">
+            <div className="modal-box">
+              <div className="modal-icon"><AlertTriangle size={32} /></div>
+              <h2>Security Violation</h2>
+              {violations.length > 0 ? (
+                <ul style={{ textAlign: "left", margin: 0, paddingLeft: "1.25rem", color: "var(--text-2)", fontSize: ".9rem", lineHeight: 1.8 }}>
+                  {violations.map((v, i) => <li key={i}>{v}</li>)}
+                </ul>
+              ) : (
+                <p>
+                  {personCount === 0
+                    ? "Your face is not visible. Please look at the camera."
+                    : `${personCount} people detected — only 1 is allowed.`}
+                </p>
+              )}
+              <button className="modal-btn" onClick={() => setIsAlert(false)}>I Understand</button>
             </div>
           </div>
         )}
-      </main>
+      </div>
+    );
+  }
+
+  /* ================================================================
+     RENDER — DASHBOARD
+     ================================================================ */
+  const renderTabContent = () => {
+    if (tab !== "dashboard") {
+      return (
+        <div className="empty-state">
+          <FileText size={56} />
+          <h3>{tab.charAt(0).toUpperCase() + tab.slice(1)}</h3>
+          <p>This section is coming soon.</p>
+        </div>
+      );
+    }
+
+    return (
+      <>
+        <h1 className="page-title">Welcome back, {user?.name?.split(" ")[0]} 👋</h1>
+        <p className="page-desc">Here's an overview of your upcoming examinations.</p>
+
+        <div className="stats-row">
+          <div className="stat-card">
+            <div className="stat-label">Scheduled</div>
+            <div className="stat-value blue">{EXAMS.length}</div>
+          </div>
+          <div className="stat-card">
+            <div className="stat-label">Completed</div>
+            <div className="stat-value green">0</div>
+          </div>
+          <div className="stat-card">
+            <div className="stat-label">Total Questions</div>
+            <div className="stat-value">{EXAMS.reduce((s, e) => s + e.questions, 0)}</div>
+          </div>
+        </div>
+
+        <h2 style={{ fontSize: "1.1rem", fontWeight: 700, marginBottom: ".75rem" }}>Available Examinations</h2>
+
+        <div className="card-grid">
+          {EXAMS.map((ex) => (
+            <div
+              key={ex.id}
+              className={`exam-card ${selectedExam?.id === ex.id ? "active" : ""}`}
+              onClick={() => setSelectedExam(ex)}
+            >
+              <div className="card-icon">{ex.icon}</div>
+              <h3>{ex.title}</h3>
+              <p className="card-desc">{ex.description}</p>
+              <div className="card-footer">
+                <span className="card-tag"><Clock size={13} /> {ex.duration}</span>
+                <span className="card-tag"><FileText size={13} /> {ex.questions} Qs</span>
+              </div>
+            </div>
+          ))}
+        </div>
+
+        {selectedExam && (
+          <div className="fab">
+            <button className="btn-blue" onClick={startExam}>
+              Launch {selectedExam.title} Exam <ChevronRight size={20} />
+            </button>
+          </div>
+        )}
+      </>
     );
   };
 
   return (
-    <>
-      <header className="glass-header">
-        <div className="brand">
-          <Shield size={28} />
-          <span>Smart Exam Monitor</span>
+    <div className="shell">
+      {/* === Sidebar === */}
+      <aside className="sidebar">
+        <div className="sidebar-brand">
+          <div className="logo-icon"><Shield size={18} /></div>
+          <span>ProctorAI</span>
         </div>
-        <div className="controls">
-          {currentView === 'exam' && (
-            <button className="btn btn-danger" onClick={handleEndExam}>
-              End Exam
-            </button>
-          )}
+
+        <div className="nav-section-label">Main</div>
+
+        <div className={`nav-link ${tab === "dashboard" ? "active" : ""}`} onClick={() => setTab("dashboard")}>
+          <LayoutDashboard size={18} /> Dashboard
+          <span className="badge">{EXAMS.length}</span>
         </div>
-      </header>
-      
-      {currentView === 'dashboard' ? renderDashboard() : renderExamLayout()}
-    </>
+        <div className={`nav-link ${tab === "exams" ? "active" : ""}`} onClick={() => setTab("exams")}>
+          <FileText size={18} /> My Exams
+        </div>
+        <div className={`nav-link ${tab === "results" ? "active" : ""}`} onClick={() => setTab("results")}>
+          <BarChart3 size={18} /> Results
+        </div>
+
+        <div className="nav-section-label">Account</div>
+
+        <div className={`nav-link ${tab === "settings" ? "active" : ""}`} onClick={() => setTab("settings")}>
+          <Settings size={18} /> Settings
+        </div>
+
+        <div className="sidebar-footer">
+          <div className="nav-link" onClick={() => {}}>
+            <HelpCircle size={18} /> Help Center
+          </div>
+        </div>
+      </aside>
+
+      {/* === Main === */}
+      <div className="main">
+        <header className="topbar">
+          <div className="topbar-left">
+            Pages / <span className="current">{tab.charAt(0).toUpperCase() + tab.slice(1)}</span>
+          </div>
+          <div className="topbar-right">
+            <div className="user-pill">
+              <div className="user-avatar">{user?.name?.charAt(0)}</div>
+              <div className="user-meta">
+                <div className="name">{user?.name}</div>
+                <div className="role">{user?.role}</div>
+              </div>
+            </div>
+            <div className="logout-icon" onClick={doLogout} title="Logout">
+              <LogOut size={18} />
+            </div>
+          </div>
+        </header>
+
+        <div className="page">{renderTabContent()}</div>
+      </div>
+    </div>
   );
 }
-
-export default App;
